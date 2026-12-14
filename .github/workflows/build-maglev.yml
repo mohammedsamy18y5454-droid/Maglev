@@ -1,0 +1,86 @@
+name: Build Maglev arm64
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      GRADLE_OPTS: "-Xmx4g -Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.daemon=false"
+      MAGLEV_ABIS: arm64-v8a
+      MAGLEV_DEBUG_LEVEL: "on"
+      MAGLEV_APP_VARIANT: pr
+      MAGLEV_BUILD_LABEL: cast.1
+      MAGLEV_KEYSTORE_PATH: ${{ github.workspace }}/Maglev-1.5/android-test-key/maglev-test.jks
+      MAGLEV_KEYSTORE_PASSWORD: maglev-test
+      MAGLEV_KEY_ALIAS: maglev-test
+      MAGLEV_KEY_PASSWORD: maglev-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip
+        run: unzip -q Maglev-cast.zip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-linux-android
+
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build the Rust engine
+        working-directory: Maglev-1.5/native/maglev-core
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          cargo ndk --target aarch64-linux-android --platform 24 build --release
+          mkdir -p ../../modules/maglev-engine/android/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libmaglev_core.so ../../modules/maglev-engine/android/src/main/jniLibs/arm64-v8a/
+
+      - name: Install the Android NDK used by Gradle
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.1.12297006" > /dev/null
+
+      - name: Install app dependencies
+        working-directory: Maglev-1.5
+        run: |
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          node scripts/build-filter-lists.js
+          node scripts/build-filter-resources.js
+
+      - name: Prebuild Android project
+        working-directory: Maglev-1.5
+        run: npx expo prebuild --platform android --clean
+
+      - name: Build APK
+        working-directory: Maglev-1.5/android
+        run: |
+          chmod +x gradlew
+          if ! ./gradlew assembleRelease --stacktrace > log.txt 2>&1; then
+            echo "BUILD ERROR:"
+            grep -E "^e: |What went wrong" -A5 log.txt | head -50
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Maglev-arm64
+          path: Maglev-1.5/android/app/build/outputs/apk/release/*.apk 
